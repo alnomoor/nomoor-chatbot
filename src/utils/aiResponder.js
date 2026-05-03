@@ -704,7 +704,10 @@ export const generateResponse = async (userMsg, products, trainingData, config, 
 
   const llm = await getOpenAIChatResponse(userMsg, products, trainingMatch, config, {
     priorMessages: chatHistory,
-    wantsProduct: wants,
+    // نمرّر نية المنتج (لا «هل سنُرفق بطاقة») حتى يصل النموذج لمسار
+    // «لا يوجد منتج مطابق — اعتذر بلطف» عندما يطلب الزبون شيئاً غير متوفّر،
+    // عوضاً عن السقوط لمسار الدعم العام (الذي قد يدفعه لتلفيق منتج).
+    wantsProduct: Boolean(wantsCandidate),
     topResult: topForLlm,
     secondProduct: secondForLlm,
     useServerOpenAI,

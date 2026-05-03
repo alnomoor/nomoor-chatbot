@@ -61,6 +61,74 @@ const TABLET_SCREEN_HINTS = ["ايباد","ipad","تاب","tablet","لوحي"];
 const WEARABLE_SCREEN_HINTS = ["ساعه","ساعة","watch","واتش","سمارت"];
 const LAPTOP_SCREEN_HINTS = ["لابتوب","لاب","laptop","notebook","نوتبوك"];
 
+/**
+ * قاموس الماركات المعروفة لربط طلب الزبون بالمنتج. كل ماركة لها عدّة بدائل
+ * (إنجليزي/عربي/مرادف شائع). إن ذكر الزبون ماركة هنا ولم تتطابق مع المنتج
+ * تُطبّق عقوبة قوية لتجنّب «جلب ماركة ثانية محل اللي طلبها».
+ */
+const BRAND_TOKENS = [
+  { key: "apple",     tokens: ["apple", "ابل", "أبل", "آبل", "ايفون", "iphone", "آيفون", "ipad", "ايباد", "أيباد", "macbook", "airpods", "imac", "watch ultra"] },
+  { key: "samsung",   tokens: ["samsung", "سامسونج", "غالاكسي", "galaxy"] },
+  { key: "xiaomi",    tokens: ["xiaomi", "شاومي", "redmi", "ريدمي", "poco", "بوكو"] },
+  { key: "honor",     tokens: ["honor", "هونر"] },
+  { key: "huawei",    tokens: ["huawei", "هواوي"] },
+  { key: "oppo",      tokens: ["oppo", "اوبو", "أوبو"] },
+  { key: "realme",    tokens: ["realme", "ريلمي"] },
+  { key: "vivo",      tokens: ["vivo", "فيفو"] },
+  { key: "tecno",     tokens: ["tecno", "تكنو"] },
+  { key: "infinix",   tokens: ["infinix", "انفينكس", "إنفينكس"] },
+  { key: "nokia",     tokens: ["nokia", "نوكيا"] },
+  { key: "google",    tokens: ["google", "pixel", "بكسل", "قوقل", "غوغل"] },
+  { key: "sony",      tokens: ["sony", "سوني", "playstation", "بلايستيشن", "بليستيشن", "ps5", "ps4", "ps3", "ps2", "بلي"] },
+  { key: "microsoft", tokens: ["microsoft", "مايكروسوفت", "xbox", "اكس بوكس", "إكس بوكس", "اكسبوكس"] },
+  { key: "nintendo",  tokens: ["nintendo", "نينتندو", "switch", "سويتش"] },
+  { key: "philips",   tokens: ["philips", "فلبس", "فيلبس", "فيليبس", "فيليبيس"] },
+  { key: "jbl",       tokens: ["jbl", "جي بي ال", "جيبيال"] },
+  { key: "bose",      tokens: ["bose", "بوز"] },
+  { key: "beats",     tokens: ["beats", "بيتس"] },
+  { key: "marshall",  tokens: ["marshall", "مارشال"] },
+  { key: "anker",     tokens: ["anker", "انكر", "أنكر", "soundcore", "ساوندكور", "ساوند كور"] },
+  { key: "baseus",    tokens: ["baseus", "باسيوس", "بيسس"] },
+  { key: "oraimo",    tokens: ["oraimo", "اورايمو", "أورايمو", "freepods"] },
+  { key: "ugreen",    tokens: ["ugreen", "يوغرين", "يوجرين"] },
+  { key: "lg",        tokens: ["lg", "ال جي", "ألجي", "اليجي"] },
+  { key: "hp",        tokens: ["hp", "اتش بي", "إتش بي"] },
+  { key: "dell",      tokens: ["dell", "ديل"] },
+  { key: "lenovo",    tokens: ["lenovo", "لينوفو"] },
+  { key: "asus",      tokens: ["asus", "اسوس", "أسوس", "rog"] },
+  { key: "acer",      tokens: ["acer", "ايسر", "أيسر", "predator"] },
+  { key: "msi",       tokens: ["msi"] },
+  { key: "razer",     tokens: ["razer", "رازر", "ريزر"] },
+  { key: "logitech",  tokens: ["logitech", "لوجيتك", "لوجيتيك"] },
+  { key: "tplink",    tokens: ["tp-link", "tplink", "تي بي لينك", "تي بي-لينك"] },
+  { key: "garmin",    tokens: ["garmin", "غارمن", "غارمين"] },
+  { key: "fitbit",    tokens: ["fitbit", "فيتبت"] },
+];
+
+const _BRAND_PATTERN_CACHE = new Map();
+const _brandPatternFor = (token) => {
+  if (_BRAND_PATTERN_CACHE.has(token)) return _BRAND_PATTERN_CACHE.get(token);
+  const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // فاصل غير-حرف-وغير-رقم على الأطراف (يدعم العربية والإنجليزية)
+  const re = new RegExp(`(?:^|[^\\p{L}\\p{N}])${escaped}(?:$|[^\\p{L}\\p{N}])`, "u");
+  _BRAND_PATTERN_CACHE.set(token, re);
+  return re;
+};
+
+/** يكتشف ماركة من نص (سؤال أو عنوان منتج). يعيد المفتاح القانوني أو null. */
+export const detectBrandKey = (haystackRaw) => {
+  const hay = ` ${normalize(haystackRaw)} `;
+  if (!hay.trim()) return null;
+  for (const b of BRAND_TOKENS) {
+    for (const tok of b.tokens) {
+      const t = normalize(tok);
+      if (!t) continue;
+      if (_brandPatternFor(t).test(hay)) return b.key;
+    }
+  }
+  return null;
+};
+
 export const CATEGORY_PATTERNS = {
   monitors: [
     "شاشات","شاشه","شاشة","شاشات عرض","شاشة عرض","مونيتور","monitor","hdmi","displayport","ديسبلاي",
@@ -255,6 +323,20 @@ const scoreProduct = (product, tokens, category, priceIntent, queryFull) => {
   for (const m of modelCodes) {
     const nm = normalize(m);
     if (nm.length >= 3 && brandHay.includes(nm)) score += 48;
+  }
+
+  /** ضبط الماركة: إن ذكر الزبون ماركة محددة (فلبس، JBL، سوني…)
+   *  فأي منتج لا يحمل نفس الماركة يُعاقب بشدّة، وإذا حملها يُعزَّز.
+   *  هذا يمنع جلب «Baseus» محل سؤال «Philips» مجرد لأنهما سماعات. */
+  const wantedBrand = detectBrandKey(qFull);
+  if (wantedBrand) {
+    const productBrandSrc = `${product.brand || ""} ${product.brandAr || ""} ${titleNorm} ${kws.join(" ")}`;
+    const productBrand = detectBrandKey(productBrandSrc);
+    if (productBrand && productBrand === wantedBrand) {
+      score += 60;
+    } else {
+      score -= 130;
+    }
   }
 
   /** هاتف مقابل سماعة — لا يُرفع سماعة على سؤال «هاتف» */
