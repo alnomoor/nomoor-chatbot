@@ -12,3 +12,7 @@ coverage/
 .cursor/
 Untitled
 server/data.json
+server/conversations.json
+server/orders.json
+.commit-msg.tmp
+*.tmp
