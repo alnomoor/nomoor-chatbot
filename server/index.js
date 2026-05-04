@@ -28,8 +28,11 @@ const err = (...args) => console.error(`[${ts()}]`, ...args);
 dotenv.config();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_FILE = path.join(__dirname, 'data.json');
 const ROOT = path.resolve(__dirname, '..');
+// مسار ملف البيانات قابل للتخصيص عبر env (مهم لتركيب docker volume)
+const DATA_FILE = path.resolve(
+  process.env.DATA_FILE || path.join(__dirname, 'data.json')
+);
 
 const PORT = Number(process.env.PORT) || 3001;
 const OPENAI_API_KEY = String(process.env.OPENAI_API_KEY || '').trim();
@@ -84,7 +87,7 @@ const loadState = async () => {
 };
 
 const saveState = async (state) => {
-  await fs.mkdir(__dirname, { recursive: true });
+  await fs.mkdir(path.dirname(DATA_FILE), { recursive: true });
   const safe = {
     products: state.products || [],
     training: state.training || [],
@@ -278,6 +281,7 @@ const server = app.listen(PORT, () => {
   log(`   • Default model:     ${OPENAI_MODEL_DEFAULT}`);
   log(`   • Admin email:       ${ADMIN_EMAIL}`);
   log(`   • Frontend serving:  ${SERVE_FRONTEND && existsSync(DIST_DIR) ? '✅ من dist/' : '❌ (شغّل vite منفصل أو npm run build)'}`);
+  log(`   • Data file:         ${DATA_FILE}`);
   log('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━');
 });
 

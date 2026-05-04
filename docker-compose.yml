@@ -1,0 +1,33 @@
+services:
+  nomoor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: nomoor-chatbot:latest
+    container_name: nomoor-chatbot
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3001}:3001"
+    env_file:
+      - .env
+    environment:
+      - NODE_ENV=production
+      - DATA_FILE=/data/data.json
+      - PORT=3001
+    volumes:
+      # تخزين دائم للبيانات (يبقى بعد إعادة البناء)
+      - nomoor-data:/data
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://localhost:3001/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+volumes:
+  nomoor-data:
+    name: nomoor-data

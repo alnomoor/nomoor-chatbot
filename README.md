@@ -73,13 +73,62 @@ npm run dev
 
 افتح <http://localhost:5173> في المتصفح.
 
-### إنتاج (منفذ واحد)
+### إنتاج (منفذ واحد، بدون Docker)
 
 ```bash
 npm run start:prod
 ```
 
 يبني الـ frontend في `dist/` ثم يخدمه السيرفر على `:3001`. شغّل الأمر مرة وامتلك بنية كاملة جاهزة للنشر على VPS.
+
+### 🐳 إنتاج بـ Docker Compose (مُوصى به للسيرفرات)
+
+المشروع يحتوي `Dockerfile` + `docker-compose.yml` جاهزين. على سيرفر Linux/Ubuntu:
+
+```bash
+# أول مرة على السيرفر
+git clone https://github.com/alnomoor/nomoor-chatbot.git
+cd nomoor-chatbot
+cp .env.example .env
+nano .env                    # ضع OPENAI_API_KEY و ADMIN_PASSWORD
+docker compose up -d --build
+
+# عرض السجلات
+docker compose logs -f
+
+# لتحديث المشروع لاحقاً بعد كل git push:
+git pull
+docker compose up -d --build  # يعيد البناء بآخر تغييرات
+
+# لإيقاف
+docker compose down
+```
+
+#### ميزات النشر بـ Docker
+- ✅ **Multi-stage build**: image صغيرة (~150MB) — Vite build في stage أول، runtime نظيف
+- ✅ **Volume للبيانات**: `nomoor-data` يحفظ `data.json` بين عمليات إعادة البناء
+- ✅ **Healthcheck**: Docker يفحص `/api/health` كل 30 ثانية
+- ✅ **مستخدم غير-جذر** (`nomoor`) داخل الحاوية — أمان
+- ✅ **Restart policy**: `unless-stopped` يعيد التشغيل تلقائياً بعد reboot
+
+#### نشر خلف Nginx مع HTTPS
+
+```nginx
+server {
+  listen 443 ssl http2;
+  server_name yourdomain.com;
+  ssl_certificate     /etc/letsencrypt/live/yourdomain.com/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/yourdomain.com/privkey.pem;
+
+  location / {
+    proxy_pass http://127.0.0.1:3001;
+    proxy_set_header Host              $host;
+    proxy_set_header X-Real-IP         $remote_addr;
+    proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $scheme;
+  }
+}
+```
 
 ---
 
