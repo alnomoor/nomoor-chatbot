@@ -528,6 +528,22 @@ const getOpenAIChatResponse = async (userMsg, products, trainingMatch, config, c
     ? `\n\n---\nتحليل الجلب والتطابق (للاستخدام الداخلي — **لا** تنسخه حرفياً للزبون ولا تذكر «درجات» أو «جلب»):\n${ctx.retrievalNotes}\n`
     : "";
 
+  // ─── حالة سلة الزبون + بياناته (للسياق التشغيلي) ───
+  const cart = Array.isArray(config.__cart) ? config.__cart : [];
+  const customer = config.__customer || null;
+  const cartLines = cart
+    .map((c) => `- ${c.titleAr} × ${c.qty} = ${formatPrice(c.lineTotal)}`)
+    .join("\n");
+  const cartTotal = Number(config.__cartTotal) || cart.reduce((s, c) => s + (c.lineTotal || 0), 0);
+  const cartBlock = cart.length
+    ? `\n\n---\n🛒 سلة الزبون الحالية (محفوظة على السيرفر):\n${cartLines}\nالإجمالي: ${formatPrice(cartTotal)}\n` +
+      `إن أراد الزبون **تثبيت** هذه السلة كطلب نهائي — وجّهه يضغط زر "✓ تثبيت الطلب" في أعلى المحادثة (سيظهر له فورم بالاسم/الرقم/المحافظة/المنطقة/علامة دالّة). **لا** تطلب البيانات حواراً — الفورم يأخذها.`
+    : "\n\n---\n🛒 سلة الزبون فارغة. إن طلب الشراء، أخبره **يضغط زر «🛒 أضف للسلة»** على بطاقة المنتج التي تناسبه (تظهر تحت كل اقتراح).";
+
+  const customerBlock = customer
+    ? `\n📦 معلومات الزبون المحفوظة من طلب سابق: ${customer.name || "—"} • ${customer.phone || "—"} • ${customer.governorate || ""} ${customer.area || ""}.`
+    : "";
+
   const systemPrompt = `أنت موظف متجر واحد لـ "${config.storeName || config.botName}" (${config.botName}) في العراق — **محادثة واحدة** بأسلوب واحد: مهني، **مختصر ومفيد**، مرتب. لست كتالوجاً آلياً ولا مذيع إعلانات فارغة.
 
 أهدافك في كل رد (حسب السؤال):
@@ -567,6 +583,7 @@ const getOpenAIChatResponse = async (userMsg, products, trainingMatch, config, c
 ${trainingLine}
 ${customBlock}
 ${retrievalBlock}
+${cartBlock}${customerBlock}
 
 ${productBlock}`;
 

@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, useNavigate } from 'react-route
 import LoginPage from './pages/LoginPage';
 import ChatPage from './pages/ChatPage';
 import TrainingPage from './pages/TrainingPage';
+import OrdersPage from './pages/OrdersPage';
 import {
   ProductsPage,
   ApiPage,
@@ -160,6 +161,8 @@ function AdminApp() {
     switch (activeTab) {
       case 'chat':
         return <ChatPage products={products} training={training} config={config} />;
+      case 'orders':
+        return <OrdersPage />;
       case 'training':
         return <TrainingPage training={training} setTraining={setTraining} />;
       case 'products':

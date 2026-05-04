@@ -1,11 +1,13 @@
 // ============================================
 //  pages/ChatPage.jsx
-//  صفحة المحادثة التجريبية
+//  محادثة + سلة + تثبيت طلب — مع ذاكرة على السيرفر
 // ============================================
 
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Icons } from '../components/Icons';
 import ProductCard from '../components/ProductCard';
+import CartBar from '../components/CartBar';
+import OrderModal from '../components/OrderModal';
 import { generateResponse } from '../utils/aiResponder';
 import { logAiChatTurn, pushAdminAlert } from '../utils/aiAnalytics';
 import {
@@ -14,6 +16,13 @@ import {
   saveChatToStorage,
   clearStoredChat,
 } from '../utils/chatSessionStorage';
+import { getCustomerSid, resetCustomerSid } from '../utils/customerSession';
+import {
+  fetchConversation,
+  appendMessages,
+  cartAction,
+  placeOrder,
+} from '../utils/conversationApi';
 
 const DEFAULT_WELCOME =
   'أهلاً بك في متجرنا.\n' +
@@ -34,40 +43,206 @@ export default function ChatPage({ products, training, config }) {
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [showTests, setShowTests] = useState(false);
+  const [cart, setCart] = useState([]);
+  const [cartTotal, setCartTotal] = useState(0);
+  const [savedCustomer, setSavedCustomer] = useState(null);
+  const [orderOpen, setOrderOpen] = useState(false);
+  const [orderError, setOrderError] = useState('');
   const chatEnd = useRef(null);
   const skipSaveUntilHydrated = useRef(true);
+  const sidRef = useRef(getCustomerSid());
 
   const chatStorageKey = useMemo(() => makeChatStorageKey(config), [config]);
 
-  /** استرجاع المحادثة المحفوظة لنفس المتجر/البوت — يمرّرها generateResponse كسياق */
+  // ─── تحميل المحادثة من السيرفر (مع fallback لـ localStorage القديمة) ───
   useEffect(() => {
     if (!products?.length) {
       skipSaveUntilHydrated.current = false;
       return;
     }
-    try {
-      const raw = localStorage.getItem(chatStorageKey);
-      if (raw) {
-        const restored = parseStoredChat(raw, products);
-        if (restored?.length) setMessages(restored);
+    let alive = true;
+    (async () => {
+      try {
+        const conv = await fetchConversation(sidRef.current);
+        if (!alive) return;
+        if (conv?.messages?.length) {
+          // اربط بطاقات المنتج بالكتالوج الحالي
+          const restored = conv.messages.map((m) => ({
+            role: m.role,
+            text: m.text || '',
+            products: Array.isArray(m.products)
+              ? m.products
+                  .map((stub) =>
+                    products.find((p) => String(p.id) === String(stub?.id)) || stub
+                  )
+                  .filter(Boolean)
+              : [],
+          }));
+          setMessages(restored);
+        } else {
+          // fallback: localStorage القديم
+          try {
+            const raw = localStorage.getItem(chatStorageKey);
+            if (raw) {
+              const restored = parseStoredChat(raw, products);
+              if (restored?.length) {
+                setMessages(restored);
+                // ارفع للـ سيرفر مرة (migration)
+                appendMessages(sidRef.current, restored).catch(() => {});
+              }
+            }
+          } catch {
+            /* */
+          }
+        }
+        if (conv?.cart?.length) {
+          // املأ السلة من السيرفر
+          await refreshCartFromServer();
+        }
+        if (conv?.customer) setSavedCustomer(conv.customer);
+      } catch {
+        /* */
+      } finally {
+        if (alive) skipSaveUntilHydrated.current = false;
       }
-    } catch (_) {
-      /* ignore */
-    } finally {
-      skipSaveUntilHydrated.current = false;
-    }
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatStorageKey, products]);
 
-  /** حفظ تلقائي بعد كل تحديث (حد أقصى للرسائل داخل الأداة) */
+  // ─── حفظ محلي خفيف + تمرير الرسائل للسيرفر (debounced) ───
   useEffect(() => {
-    if (skipSaveUntilHydrated.current) return;
-    const t = setTimeout(() => saveChatToStorage(chatStorageKey, messages), 300);
+    if (skipSaveUntilHydrated.current) return undefined;
+    const t = setTimeout(() => {
+      saveChatToStorage(chatStorageKey, messages);
+    }, 300);
     return () => clearTimeout(t);
   }, [messages, chatStorageKey]);
 
+  const refreshCartFromServer = useCallback(async () => {
+    try {
+      // تحديث السلة بإرسال action="add" بكمية 0 — لا. الأنسب: إعادة جلب المحادثة
+      const conv = await fetchConversation(sidRef.current);
+      if (!conv?.cart) {
+        setCart([]);
+        setCartTotal(0);
+        return;
+      }
+      const detailed = conv.cart.map((ci) => {
+        const p = products.find((x) => String(x.id) === String(ci.productId));
+        return {
+          productId: String(ci.productId),
+          qty: ci.qty,
+          titleAr: p?.titleAr || '(منتج غير موجود)',
+          price: p?.price || 0,
+          stock: p?.stock || 0,
+          lineTotal: (Number(p?.price) || 0) * ci.qty,
+        };
+      });
+      setCart(detailed);
+      setCartTotal(detailed.reduce((s, c) => s + c.lineTotal, 0));
+    } catch {
+      /* */
+    }
+  }, [products]);
+
+  const handleAddToCart = useCallback(async (product) => {
+    try {
+      const r = await cartAction(sidRef.current, 'add', String(product.id), 1);
+      setCart(r.cart || []);
+      setCartTotal(r.total || 0);
+    } catch (e) {
+      if (e?.data?.error === 'out_of_stock') {
+        alert('عذراً — المنتج نافد من المخزون');
+      } else {
+        alert(`تعذرت الإضافة: ${e?.message || 'خطأ'}`);
+      }
+    }
+  }, []);
+
+  const handleChangeQty = useCallback(async (productId, newQty) => {
+    try {
+      const r = await cartAction(sidRef.current, 'set_qty', productId, newQty);
+      setCart(r.cart || []);
+      setCartTotal(r.total || 0);
+    } catch (e) {
+      console.warn('cart set_qty failed:', e?.message);
+    }
+  }, []);
+
+  const handleRemoveFromCart = useCallback(async (productId) => {
+    try {
+      const r = await cartAction(sidRef.current, 'remove', productId);
+      setCart(r.cart || []);
+      setCartTotal(r.total || 0);
+    } catch (e) {
+      console.warn('cart remove failed:', e?.message);
+    }
+  }, []);
+
+  const handleClearCart = useCallback(async () => {
+    if (!window.confirm('تفريغ السلة بالكامل؟')) return;
+    try {
+      const r = await cartAction(sidRef.current, 'clear', '__all__');
+      setCart(r.cart || []);
+      setCartTotal(r.total || 0);
+    } catch {
+      /* */
+    }
+  }, []);
+
+  const handlePlaceOrder = useCallback(async (form) => {
+    setOrderError('');
+    try {
+      const { customer, ...rest } = form;
+      const customerData = customer || form;
+      const result = await placeOrder(sidRef.current, customerData, form.note || '');
+      if (result?.ok && result.order) {
+        const order = result.order;
+        const msg = {
+          role: 'bot',
+          text:
+            `✅ تم تثبيت طلبك بنجاح!\n` +
+            `🆔 رقم الطلب: ${order.id}\n` +
+            `📦 ${order.items.length} منتج • الإجمالي: ${order.total.toLocaleString('ar-IQ')} د.ع\n` +
+            `📍 ${order.customer.governorate} — ${order.customer.area}\n` +
+            `📱 سيتواصل معك فريقنا على ${order.customer.phone} خلال 24 ساعة لتأكيد التوصيل.\n\n` +
+            `شكراً لثقتك بنا 🐆`,
+          products: [],
+        };
+        setMessages((prev) => [...prev, msg]);
+        appendMessages(sidRef.current, [msg]).catch(() => {});
+        setCart([]);
+        setCartTotal(0);
+        setSavedCustomer(order.customer);
+        setOrderOpen(false);
+      }
+    } catch (e) {
+      const code = e?.data?.error || e?.message;
+      const map = {
+        cart_empty: 'السلة فارغة',
+        name_required: 'الاسم الكامل مطلوب',
+        phone_invalid: 'رقم التلفون غير صحيح (يجب أن يحتوي 8 أرقام على الأقل)',
+        governorate_required: 'يرجى اختيار المحافظة',
+        area_required: 'اسم المنطقة مطلوب',
+        insufficient_stock: `المخزون غير كافٍ لـ ${e?.data?.titleAr || 'أحد المنتجات'} (المتاح: ${e?.data?.stock})`,
+        product_missing: 'منتج في السلة لم يعد متوفراً — يرجى مراجعة السلة',
+      };
+      setOrderError(map[code] || `تعذر إرسال الطلب: ${code || 'خطأ غير معروف'}`);
+    }
+  }, []);
+
   const resetConversation = useCallback(() => {
+    if (!window.confirm('بدء محادثة جديدة؟ سيتم مسح المحادثة الحالية والسلة.')) return;
     clearStoredChat(chatStorageKey);
+    resetCustomerSid();
+    sidRef.current = getCustomerSid();
     setMessages([{ role: 'bot', text: welcomeText, products: [] }]);
+    setCart([]);
+    setCartTotal(0);
+    setSavedCustomer(null);
   }, [chatStorageKey, welcomeText]);
 
   useEffect(() => {
@@ -79,13 +254,26 @@ export default function ChatPage({ products, training, config }) {
     if (!msg || loading) return;
     setInput('');
     const historyBefore = messages;
-    setMessages(prev => [...prev, { role: 'user', text: msg }]);
+    const userMsg = { role: 'user', text: msg };
+    setMessages((prev) => [...prev, userMsg]);
     setLoading(true);
 
+    // أرسل الرسالة للسيرفر فوراً (لا ننتظر الرد)
+    appendMessages(sidRef.current, [userMsg]).catch(() => {});
+
     try {
-      const response = await generateResponse(msg, products, training, config, historyBefore);
+      // ضع السلة + معلومات الزبون في الـ config المعدّل لإرسالها للـ AI
+      const cfgWithContext = {
+        ...config,
+        __cart: cart,
+        __cartTotal: cartTotal,
+        __customer: savedCustomer,
+      };
+      const response = await generateResponse(msg, products, training, cfgWithContext, historyBefore);
       const meta = response.meta || {};
-      setMessages(prev => [...prev, { role: 'bot', text: response.text, products: response.products }]);
+      const botMsg = { role: 'bot', text: response.text, products: response.products };
+      setMessages((prev) => [...prev, botMsg]);
+      appendMessages(sidRef.current, [botMsg]).catch(() => {});
 
       logAiChatTurn({
         userMsg: msg,
@@ -114,25 +302,25 @@ export default function ChatPage({ products, training, config }) {
         });
       }
     } catch (e) {
-      setMessages(prev => [...prev, { role: 'bot', text: 'عذراً حدث خطأ. حاول مرة ثانية.', products: [] }]);
+      const errMsg = { role: 'bot', text: 'عذراً حدث خطأ. حاول مرة ثانية.', products: [] };
+      setMessages((prev) => [...prev, errMsg]);
       logAiChatTurn({
-        userMsg: msg,
-        productCount: 0,
-        source: 'local',
-        intentGap: false,
-        claudeFailed: false,
-        error: true,
-        errorMessage: e?.message,
+        userMsg: msg, productCount: 0, source: 'local',
+        intentGap: false, claudeFailed: false, error: true, errorMessage: e?.message,
       });
       pushAdminAlert({
-        type: 'error',
-        title: 'خطأ أثناء توليد الرد',
-        detail: e?.message || String(e),
-        userMsg: msg,
+        type: 'error', title: 'خطأ أثناء توليد الرد',
+        detail: e?.message || String(e), userMsg: msg,
       });
     }
     setLoading(false);
-  }, [input, loading, products, training, config, messages]);
+  }, [input, loading, products, training, config, messages, cart, cartTotal, savedCustomer]);
+
+  const cartQtyByProductId = useMemo(() => {
+    const m = new Map();
+    for (const c of cart) m.set(String(c.productId), c.qty);
+    return m;
+  }, [cart]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -160,6 +348,11 @@ export default function ChatPage({ products, training, config }) {
                 {(config.apiKey || config.__useServerOpenAI || config.hasOpenAiKey) ? '🧠 OpenAI' : '⚠️ يتطلب مفتاح API'}
               </span>
               <span>{products.length} منتج</span>
+              {cart.length > 0 && (
+                <span style={{ color: 'var(--c-accent)', fontWeight: 700 }}>
+                  • 🛒 {cart.reduce((s, c) => s + c.qty, 0)} في السلة
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -170,13 +363,9 @@ export default function ChatPage({ products, training, config }) {
             onClick={resetConversation}
             title="مسح المحادثة من الشاشة والتخزين المحلي"
             style={{
-              background: 'var(--c-card2)',
-              color: 'var(--c-dim)',
-              border: '1px solid var(--c-border)',
-              borderRadius: 10,
-              padding: '8px 14px',
-              fontSize: 12,
-              fontWeight: 700,
+              background: 'var(--c-card2)', color: 'var(--c-dim)',
+              border: '1px solid var(--c-border)', borderRadius: 10,
+              padding: '8px 14px', fontSize: 12, fontWeight: 700,
             }}
           >
             🗑 محادثة جديدة
@@ -196,6 +385,15 @@ export default function ChatPage({ products, training, config }) {
         </div>
       </div>
 
+      {/* CartBar */}
+      <CartBar
+        cart={cart}
+        onCheckout={() => { setOrderError(''); setOrderOpen(true); }}
+        onChangeQty={handleChangeQty}
+        onRemove={handleRemoveFromCart}
+        onClear={handleClearCart}
+      />
+
       {/* Test queries */}
       {showTests && (
         <div className="nm-fade" style={{
@@ -212,8 +410,8 @@ export default function ChatPage({ products, training, config }) {
                   border: '1px solid var(--c-border)', borderRadius: 20,
                   padding: '5px 14px', fontSize: 12, whiteSpace: 'nowrap',
                 }}
-                onMouseEnter={e => { e.target.style.borderColor = 'var(--c-accent)'; e.target.style.color = 'var(--c-accent)'; }}
-                onMouseLeave={e => { e.target.style.borderColor = 'var(--c-border)'; e.target.style.color = 'var(--c-text)'; }}
+                onMouseEnter={(e) => { e.target.style.borderColor = 'var(--c-accent)'; e.target.style.color = 'var(--c-accent)'; }}
+                onMouseLeave={(e) => { e.target.style.borderColor = 'var(--c-border)'; e.target.style.color = 'var(--c-text)'; }}
               >
                 {q}
               </button>
@@ -253,7 +451,15 @@ export default function ChatPage({ products, training, config }) {
               <div style={{ fontSize: 14, lineHeight: 1.85, whiteSpace: 'pre-wrap' }}>{msg.text}</div>
               {msg.products?.length > 0 && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 14 }}>
-                  {msg.products.map(p => <ProductCard key={p.id} product={p} compact />)}
+                  {msg.products.map((p) => (
+                    <ProductCard
+                      key={p.id}
+                      product={p}
+                      compact
+                      onAddToCart={handleAddToCart}
+                      inCartQty={cartQtyByProductId.get(String(p.id)) || 0}
+                    />
+                  ))}
                 </div>
               )}
             </div>
@@ -286,9 +492,9 @@ export default function ChatPage({ products, training, config }) {
         <input
           className="nm-input"
           value={input}
-          onChange={e => setInput(e.target.value)}
-          onKeyDown={e => e.key === 'Enter' && send()}
-          placeholder="اكتب هنا فقط — منتج، سعر، مقارنة، توصيل… (يتم ربط السياق تلقائياً مع آخر رد وبطاقة المنتج إن وُجدت)"
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && send()}
+          placeholder="اكتب هنا فقط — منتج، سعر، مقارنة، توصيل… (يتم ربط السياق تلقائياً)"
           style={{ flex: 1 }}
         />
         <button
@@ -304,6 +510,16 @@ export default function ChatPage({ products, training, config }) {
           {Icons.send}
         </button>
       </div>
+
+      {/* Order Modal */}
+      <OrderModal
+        open={orderOpen}
+        cart={cart}
+        prefilled={savedCustomer}
+        error={orderError}
+        onClose={() => setOrderOpen(false)}
+        onSubmit={handlePlaceOrder}
+      />
     </div>
   );
 }

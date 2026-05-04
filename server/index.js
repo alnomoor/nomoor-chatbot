@@ -29,10 +29,22 @@ dotenv.config();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
-// مسار ملف البيانات قابل للتخصيص عبر env (مهم لتركيب docker volume)
+// مسارات قابلة للتخصيص عبر env (مهم لـ docker volume)
 const DATA_FILE = path.resolve(
   process.env.DATA_FILE || path.join(__dirname, 'data.json')
 );
+const CONVERSATIONS_FILE = path.resolve(
+  process.env.CONVERSATIONS_FILE ||
+    path.join(path.dirname(DATA_FILE), 'conversations.json')
+);
+const ORDERS_FILE = path.resolve(
+  process.env.ORDERS_FILE ||
+    path.join(path.dirname(DATA_FILE), 'orders.json')
+);
+
+// ─── حدّ بسيط لحجم الذاكرة لكل محادثة ───
+const MAX_MESSAGES_PER_CONVERSATION = 200;
+const MAX_CONVERSATIONS = 5000;
 
 const PORT = Number(process.env.PORT) || 3001;
 const OPENAI_API_KEY = String(process.env.OPENAI_API_KEY || '').trim();
@@ -96,6 +108,90 @@ const saveState = async (state) => {
   await fs.writeFile(DATA_FILE, JSON.stringify(safe, null, 2), 'utf8');
 };
 
+// ─── محادثات (server-backed memory) ───
+const loadConversations = async () => {
+  try {
+    const raw = await fs.readFile(CONVERSATIONS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const saveConversations = async (convs) => {
+  await fs.mkdir(path.dirname(CONVERSATIONS_FILE), { recursive: true });
+  // قص لو زاد عدد المحادثات
+  const ids = Object.keys(convs);
+  if (ids.length > MAX_CONVERSATIONS) {
+    const sorted = ids
+      .map((id) => [id, convs[id]?.updatedAt || 0])
+      .sort((a, b) => a[1] - b[1]);
+    const drop = sorted.slice(0, ids.length - MAX_CONVERSATIONS);
+    for (const [id] of drop) delete convs[id];
+  }
+  await fs.writeFile(CONVERSATIONS_FILE, JSON.stringify(convs, null, 2), 'utf8');
+};
+
+const blankConversation = (sid) => ({
+  sid,
+  messages: [],
+  cart: [], // [{ productId, qty, addedAt }]
+  customer: null, // { name, phone, governorate, area, landmark }
+  status: 'active', // 'active' | 'pending_order' | 'order_placed' | 'cancelled'
+  orderId: null,
+  createdAt: Date.now(),
+  updatedAt: Date.now(),
+});
+
+const sanitizeMessage = (m) => ({
+  role: m.role === 'user' ? 'user' : 'bot',
+  text: String(m.text || '').slice(0, 8000),
+  products: Array.isArray(m.products)
+    ? m.products
+        .filter((p) => p && p.id != null)
+        .map((p) => ({ id: String(p.id), titleAr: p.titleAr, price: p.price }))
+        .slice(0, 6)
+    : [],
+  t: Number(m.t) || Date.now(),
+});
+
+// ─── طلبات ───
+const loadOrders = async () => {
+  try {
+    const raw = await fs.readFile(ORDERS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+const saveOrders = async (orders) => {
+  await fs.mkdir(path.dirname(ORDERS_FILE), { recursive: true });
+  await fs.writeFile(ORDERS_FILE, JSON.stringify(orders, null, 2), 'utf8');
+};
+
+// ─── استخراج stock من titleAr/highlight (شائع: «متوفر(100 قطعة)») ───
+const ensureProductStock = (product) => {
+  if (typeof product.stock === 'number' && product.stock >= 0) return product;
+  const blob = `${product?.highlight || ''} ${product?.titleAr || ''} ${product?.titleEn || ''}`;
+  const match = /متوفر\s*\(?\s*(\d+)\s*(?:قطعة|قطعه|قطع|pieces?)?/i.exec(blob);
+  if (match) {
+    const n = Number(match[1]);
+    return { ...product, stock: Number.isFinite(n) && n >= 0 ? n : 0 };
+  }
+  // إذا "غير متوفر" / "نفد"
+  if (/غير\s*متوفر|نفد|sold\s*out|out\s*of\s*stock/i.test(blob)) {
+    return { ...product, stock: 0 };
+  }
+  // افتراضي: متوفر بكمية كبيرة (للمنتجات بدون رقم محدد)
+  return { ...product, stock: 99 };
+};
+
+const ensureAllStock = (products) =>
+  Array.isArray(products) ? products.map(ensureProductStock) : [];
+
 // ─── مصادقة بسيطة ───
 const sessions = new Map(); // token -> { email, createdAt }
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7;
@@ -134,7 +230,7 @@ app.get('/api/public/chat-bootstrap', async (_req, res) => {
   try {
     const s = await loadState();
     res.json({
-      products: s.products,
+      products: ensureAllStock(s.products),
       training: s.training,
       config: publicConfigView(s.config),
       productPopularity: {},
@@ -142,6 +238,213 @@ app.get('/api/public/chat-bootstrap', async (_req, res) => {
   } catch (e) {
     res.status(500).json({ error: e?.message || 'bootstrap_failed' });
   }
+});
+
+// ─── Public conversation API ───
+const cleanSid = (raw) =>
+  String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+
+const getOrCreateConversation = async (sid) => {
+  const convs = await loadConversations();
+  if (!convs[sid]) {
+    convs[sid] = blankConversation(sid);
+    await saveConversations(convs);
+  }
+  return { convs, conv: convs[sid] };
+};
+
+app.get('/api/public/conversation/:sid', async (req, res) => {
+  const sid = cleanSid(req.params.sid);
+  if (!sid) return res.status(400).json({ error: 'invalid_sid' });
+  const { conv } = await getOrCreateConversation(sid);
+  res.json(conv);
+});
+
+app.post('/api/public/conversation/:sid/message', async (req, res) => {
+  const sid = cleanSid(req.params.sid);
+  if (!sid) return res.status(400).json({ error: 'invalid_sid' });
+  const incoming = Array.isArray(req.body?.messages)
+    ? req.body.messages.map(sanitizeMessage)
+    : req.body?.message
+      ? [sanitizeMessage(req.body.message)]
+      : null;
+  if (!incoming?.length) return res.status(400).json({ error: 'no_messages' });
+
+  const { convs, conv } = await getOrCreateConversation(sid);
+  conv.messages.push(...incoming);
+  if (conv.messages.length > MAX_MESSAGES_PER_CONVERSATION) {
+    conv.messages = conv.messages.slice(-MAX_MESSAGES_PER_CONVERSATION);
+  }
+  conv.updatedAt = Date.now();
+  await saveConversations(convs);
+  res.json({ ok: true, messageCount: conv.messages.length });
+});
+
+app.post('/api/public/conversation/:sid/cart', async (req, res) => {
+  const sid = cleanSid(req.params.sid);
+  if (!sid) return res.status(400).json({ error: 'invalid_sid' });
+  const action = String(req.body?.action || 'add');
+  const productId = String(req.body?.productId || '').trim();
+  const qtyDelta = Math.max(1, Math.min(50, Number(req.body?.qty) || 1));
+  if (!productId) return res.status(400).json({ error: 'productId_required' });
+
+  const state = await loadState();
+  const products = ensureAllStock(state.products);
+  const product = products.find((p) => String(p.id) === productId);
+  if (!product) return res.status(404).json({ error: 'product_not_found' });
+
+  const { convs, conv } = await getOrCreateConversation(sid);
+  if (action === 'remove' || action === 'clear') {
+    if (action === 'clear') conv.cart = [];
+    else conv.cart = conv.cart.filter((c) => String(c.productId) !== productId);
+  } else if (action === 'set_qty') {
+    const idx = conv.cart.findIndex((c) => String(c.productId) === productId);
+    const stock = Number(product.stock) || 0;
+    const wantQty = Math.max(0, Math.min(qtyDelta, stock));
+    if (idx >= 0) {
+      if (wantQty === 0) conv.cart.splice(idx, 1);
+      else conv.cart[idx].qty = wantQty;
+    } else if (wantQty > 0) {
+      conv.cart.push({ productId, qty: wantQty, addedAt: Date.now() });
+    }
+  } else {
+    // add (default): يزيد الكمية، مع احترام stock
+    const idx = conv.cart.findIndex((c) => String(c.productId) === productId);
+    const cur = idx >= 0 ? conv.cart[idx].qty : 0;
+    const stock = Number(product.stock) || 0;
+    const next = Math.min(stock, cur + qtyDelta);
+    if (next === 0) {
+      return res.status(409).json({ error: 'out_of_stock', stock: 0 });
+    }
+    if (idx >= 0) conv.cart[idx].qty = next;
+    else conv.cart.push({ productId, qty: next, addedAt: Date.now() });
+  }
+  conv.updatedAt = Date.now();
+  await saveConversations(convs);
+
+  // تجميع رد فيه السلة الكاملة مع تفاصيل المنتج
+  const detailedCart = conv.cart.map((ci) => {
+    const p = products.find((x) => String(x.id) === String(ci.productId));
+    return {
+      productId: ci.productId,
+      qty: ci.qty,
+      titleAr: p?.titleAr || '',
+      price: p?.price || 0,
+      stock: p?.stock || 0,
+      lineTotal: (Number(p?.price) || 0) * ci.qty,
+    };
+  });
+  const total = detailedCart.reduce((s, c) => s + c.lineTotal, 0);
+  res.json({ ok: true, cart: detailedCart, total });
+});
+
+const validateCustomer = (c) => {
+  if (!c || typeof c !== 'object') return 'customer_required';
+  const name = String(c.name || '').trim();
+  const phone = String(c.phone || '').replace(/[^\d+]/g, '').trim();
+  const governorate = String(c.governorate || '').trim();
+  const area = String(c.area || '').trim();
+  const landmark = String(c.landmark || '').trim();
+  if (name.length < 2) return 'name_required';
+  if (phone.length < 8) return 'phone_invalid';
+  if (governorate.length < 2) return 'governorate_required';
+  if (area.length < 2) return 'area_required';
+  return null;
+};
+
+app.post('/api/public/conversation/:sid/order', async (req, res) => {
+  const sid = cleanSid(req.params.sid);
+  if (!sid) return res.status(400).json({ error: 'invalid_sid' });
+  const customer = req.body?.customer;
+  const validationErr = validateCustomer(customer);
+  if (validationErr) return res.status(400).json({ error: validationErr });
+
+  const { convs, conv } = await getOrCreateConversation(sid);
+  if (!conv.cart?.length) return res.status(400).json({ error: 'cart_empty' });
+
+  const state = await loadState();
+  const products = ensureAllStock(state.products);
+  const items = [];
+  let total = 0;
+
+  // التحقق من المخزون قبل الحجز
+  for (const ci of conv.cart) {
+    const p = products.find((x) => String(x.id) === String(ci.productId));
+    if (!p) return res.status(409).json({ error: 'product_missing', productId: ci.productId });
+    const stock = Number(p.stock) || 0;
+    if (ci.qty > stock) {
+      return res.status(409).json({
+        error: 'insufficient_stock',
+        productId: ci.productId,
+        titleAr: p.titleAr,
+        requested: ci.qty,
+        stock,
+      });
+    }
+    items.push({
+      productId: String(p.id),
+      titleAr: p.titleAr,
+      price: Number(p.price) || 0,
+      qty: ci.qty,
+      lineTotal: (Number(p.price) || 0) * ci.qty,
+    });
+    total += (Number(p.price) || 0) * ci.qty;
+  }
+
+  // خصم المخزون
+  const idsToDecrement = new Map(items.map((it) => [it.productId, it.qty]));
+  state.products = state.products.map((p) => {
+    const decr = idsToDecrement.get(String(p.id));
+    if (!decr) return p;
+    const enriched = ensureProductStock(p);
+    const newStock = Math.max(0, (Number(enriched.stock) || 0) - decr);
+    return { ...p, stock: newStock };
+  });
+  await saveState(state);
+
+  // إنشاء الطلب
+  const orders = await loadOrders();
+  const order = {
+    id: `ORD-${Date.now()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
+    sid,
+    customer: {
+      name: String(customer.name).trim().slice(0, 80),
+      phone: String(customer.phone).replace(/[^\d+]/g, '').slice(0, 20),
+      governorate: String(customer.governorate).trim().slice(0, 60),
+      area: String(customer.area).trim().slice(0, 80),
+      landmark: String(customer.landmark || '').trim().slice(0, 200),
+    },
+    items,
+    total,
+    currency: 'IQD',
+    status: 'new', // 'new' | 'confirmed' | 'shipping' | 'delivered' | 'cancelled'
+    note: String(req.body?.note || '').slice(0, 500),
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+  orders.push(order);
+  await saveOrders(orders);
+
+  // تحديث المحادثة
+  conv.status = 'order_placed';
+  conv.orderId = order.id;
+  conv.customer = order.customer;
+  conv.cart = [];
+  conv.updatedAt = Date.now();
+  await saveConversations(convs);
+
+  log(`📦 طلب جديد: ${order.id} — ${order.customer.name} — ${order.total.toLocaleString('ar-IQ')} د.ع`);
+  res.json({ ok: true, order });
+});
+
+app.post('/api/public/conversation/:sid/customer', async (req, res) => {
+  const sid = cleanSid(req.params.sid);
+  if (!sid) return res.status(400).json({ error: 'invalid_sid' });
+  const { convs, conv } = await getOrCreateConversation(sid);
+  conv.customer = { ...(conv.customer || {}), ...(req.body?.customer || {}) };
+  conv.updatedAt = Date.now();
+  await saveConversations(convs);
+  res.json({ ok: true, customer: conv.customer });
 });
 
 // ─── OpenAI proxy ───
@@ -257,6 +560,68 @@ app.put('/api/admin/config', requireAuth, async (req, res) => {
   s.config = { ...s.config, ...safe };
   await saveState(s);
   res.json({ ok: true, config: publicConfigView(s.config) });
+});
+
+// ─── Admin orders + conversations ───
+app.get('/api/admin/orders', requireAuth, async (_req, res) => {
+  const orders = await loadOrders();
+  res.json({ orders: orders.slice().reverse() });
+});
+
+app.put('/api/admin/orders/:id', requireAuth, async (req, res) => {
+  const id = String(req.params.id || '');
+  const status = String(req.body?.status || '');
+  const allowed = new Set(['new', 'confirmed', 'shipping', 'delivered', 'cancelled']);
+  if (!allowed.has(status)) return res.status(400).json({ error: 'invalid_status' });
+  const orders = await loadOrders();
+  const idx = orders.findIndex((o) => o.id === id);
+  if (idx < 0) return res.status(404).json({ error: 'not_found' });
+
+  // إعادة المخزون لو الإلغاء
+  if (status === 'cancelled' && orders[idx].status !== 'cancelled') {
+    const state = await loadState();
+    state.products = state.products.map((p) => {
+      const item = orders[idx].items.find((it) => String(it.productId) === String(p.id));
+      if (!item) return p;
+      const enriched = ensureProductStock(p);
+      return { ...p, stock: (Number(enriched.stock) || 0) + item.qty };
+    });
+    await saveState(state);
+  }
+
+  orders[idx].status = status;
+  orders[idx].updatedAt = Date.now();
+  await saveOrders(orders);
+  res.json({ ok: true, order: orders[idx] });
+});
+
+app.get('/api/admin/conversations', requireAuth, async (_req, res) => {
+  const convs = await loadConversations();
+  // ملخّص قابل للعرض (بدون الرسائل الكاملة)
+  const summary = Object.values(convs)
+    .map((c) => ({
+      sid: c.sid,
+      messageCount: c.messages?.length || 0,
+      cartItems: c.cart?.length || 0,
+      status: c.status,
+      customer: c.customer ? { name: c.customer.name, phone: c.customer.phone } : null,
+      orderId: c.orderId,
+      lastMessage: c.messages?.length
+        ? String(c.messages[c.messages.length - 1].text || '').slice(0, 80)
+        : '',
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt,
+    }))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, 200);
+  res.json({ conversations: summary });
+});
+
+app.get('/api/admin/conversations/:sid', requireAuth, async (req, res) => {
+  const sid = cleanSid(req.params.sid);
+  const convs = await loadConversations();
+  if (!convs[sid]) return res.status(404).json({ error: 'not_found' });
+  res.json(convs[sid]);
 });
 
 app.get('/api/health', (_req, res) => {

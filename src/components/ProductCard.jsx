@@ -6,9 +6,25 @@
 import { useState } from 'react';
 import { formatPrice } from '../utils/searchEngine';
 
-export default function ProductCard({ product, score, compact }) {
+export default function ProductCard({ product, score, compact, onAddToCart, inCartQty = 0 }) {
   const [expanded, setExpanded] = useState(false);
+  const [adding, setAdding] = useState(false);
   const pct = score ? Math.min(Math.round(score / 80 * 100), 100) : null;
+  const stock = Number(product?.stock);
+  const stockKnown = Number.isFinite(stock);
+  const outOfStock = stockKnown && stock <= 0;
+  const canAdd = onAddToCart && !outOfStock && (!stockKnown || inCartQty < stock);
+
+  const handleAdd = async (e) => {
+    e.stopPropagation();
+    if (!canAdd || adding) return;
+    setAdding(true);
+    try {
+      await onAddToCart(product);
+    } finally {
+      setAdding(false);
+    }
+  };
 
   return (
     <div
@@ -70,7 +86,7 @@ export default function ProductCard({ product, score, compact }) {
         </div>
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
         <span style={{ fontWeight: 900, fontSize: compact ? 15 : 17, color: 'var(--c-accent)', fontFamily: 'var(--f-mono)' }}>
           {formatPrice(product.price)}
         </span>
@@ -79,7 +95,55 @@ export default function ProductCard({ product, score, compact }) {
             {formatPrice(product.comparePrice)}
           </span>
         )}
+        {stockKnown && (
+          <span style={{
+            fontSize: 10, padding: '2px 8px', borderRadius: 20, fontWeight: 700,
+            background: outOfStock ? '#ef444422' : stock <= 5 ? '#eab30822' : '#22c55e22',
+            color: outOfStock ? '#ef4444' : stock <= 5 ? '#eab308' : '#22c55e',
+            marginInlineStart: 'auto',
+          }}>
+            {outOfStock ? 'نافد' : stock <= 5 ? `آخر ${stock}` : `متوفر (${stock})`}
+          </span>
+        )}
       </div>
+
+      {onAddToCart && (
+        <button
+          type="button"
+          onClick={handleAdd}
+          disabled={!canAdd || adding}
+          style={{
+            marginTop: 10,
+            width: '100%',
+            background: outOfStock
+              ? 'var(--c-card)'
+              : inCartQty > 0
+                ? '#22c55e22'
+                : 'linear-gradient(135deg, #f59e0b, #ea580c)',
+            color: outOfStock ? 'var(--c-muted)' : inCartQty > 0 ? '#22c55e' : '#0a0a14',
+            border: outOfStock
+              ? '1px solid var(--c-border)'
+              : inCartQty > 0
+                ? '1px solid #22c55e44'
+                : 'none',
+            borderRadius: 10,
+            padding: '8px',
+            fontSize: 12,
+            fontWeight: 800,
+            cursor: !canAdd || adding ? 'not-allowed' : 'pointer',
+            opacity: !canAdd || adding ? 0.55 : 1,
+            transition: 'all 0.18s',
+          }}
+        >
+          {outOfStock
+            ? '✕ نافد المخزون'
+            : adding
+              ? '⏳ جاري الإضافة...'
+              : inCartQty > 0
+                ? `✓ في السلة (${inCartQty}) — أضف المزيد`
+                : '🛒 أضف للسلة'}
+        </button>
+      )}
 
       {expanded && (
         <div className="nm-fade" style={{

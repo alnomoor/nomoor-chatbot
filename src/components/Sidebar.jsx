@@ -9,6 +9,7 @@ import { getUnreadAlertCount } from '../utils/aiAnalytics';
 
 const TABS = [
   { id: 'chat',     icon: Icons.chat,      label: 'محادثة العملاء' },
+  { id: 'orders',   icon: '📦',            label: 'الطلبات' },
   { id: 'training', icon: Icons.train,     label: 'التدريب' },
   { id: 'products', icon: Icons.products,  label: 'المنتجات' },
   { id: 'api',      icon: Icons.api,       label: 'ربط API' },

@@ -103,3 +103,22 @@ export const reindexAdminProducts = async () => {
   });
   return handle(r);
 };
+
+export const fetchAdminOrders = async () => {
+  const r = await fetch('/api/admin/orders', { headers: adminHeaders() });
+  return handle(r);
+};
+
+export const updateAdminOrderStatus = async (id, status) => {
+  const r = await fetch(`/api/admin/orders/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...adminHeaders() },
+    body: JSON.stringify({ status }),
+  });
+  return handle(r);
+};
+
+export const fetchAdminConversations = async () => {
+  const r = await fetch('/api/admin/conversations', { headers: adminHeaders() });
+  return handle(r);
+};
