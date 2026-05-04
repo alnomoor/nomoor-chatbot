@@ -21,6 +21,197 @@ export const tokenize = (text) =>
     .split(/\s+/)
     .filter(t => t.length > 0);
 
+// ============================================
+//  تحويل العربي ↔ اللاتيني للأحرف المكتوبة بالعربية
+//  (مثلاً "اي" = i، "ار" = r، "ر50 اي" = r50i)
+// ============================================
+
+// أسماء الحروف الإنجليزية مكتوبة بالعربية → الحرف اللاتيني المقابل
+const AR_LETTER_WORD_TO_EN = {
+  'اي':'i','إي':'i','أي':'i','آي':'i','اى':'i','إى':'i',
+  'ار':'r','إر':'r','أر':'r','آر':'r',
+  'بي':'b','بى':'b','بيه':'b',
+  'سي':'c','سى':'c','سيه':'c',
+  'دي':'d','دى':'d','ديه':'d',
+  'اف':'f','إف':'f','أف':'f',
+  'جي':'g','جى':'g','جيه':'g','جى':'g',
+  'اتش':'h','إتش':'h','هاتش':'h','هتش':'h',
+  'كي':'k','كى':'k','كيه':'k',
+  'ال':'l','إل':'l','أل':'l',
+  'ام':'m','إم':'m','أم':'m','ميم':'m',
+  'ان':'n','إن':'n','أن':'n','نون':'n',
+  'او':'o','أو':'o','اوه':'o',
+  'بيه':'p','بى':'p','بي':'p',
+  'كيو':'q','كيوه':'q','كيوو':'q',
+  'اس':'s','إس':'s','أس':'s','اسه':'s','اسس':'s',
+  'تي':'t','تى':'t','تيه':'t',
+  'يو':'u','يوو':'u',
+  'في':'v','فيه':'v',
+  'دبليو':'w','دبليوه':'w','دبلو':'w','دابليو':'w',
+  'اكس':'x','إكس':'x','أكس':'x','اكسس':'x',
+  'واي':'y','واى':'y','وايه':'y',
+  'زد':'z','زى':'z','زي':'z','زاد':'z','زيت':'z',
+};
+
+// مصطلحات تقنية شائعة مكتوبة عربياً → الإنجليزي
+const AR_TECH_TERMS = {
+  'بلوتوث':'bluetooth','بلوتوس':'bluetooth',
+  'واي فاي':'wifi','وايفاي':'wifi',
+  'يو اس بي':'usb','يواسبي':'usb',
+  'اتش دي':'hd','اتش دي ام اي':'hdmi','اتش دي ام آي':'hdmi',
+  'اف بي اس':'fps',
+  'ام ام':'mm','سم':'cm',
+  'كيلو':'kg','كيلوغرام':'kg','كيلو غرام':'kg',
+  'ميجا':'mb','ميغا':'mb',
+  'جيجا':'gb','قيقا':'gb','غيغا':'gb',
+  'تيرا':'tb','تيرابايت':'tb',
+  'هيرتز':'hz','هرتز':'hz',
+  'انش':'inch','بوصه':'inch','بوصة':'inch',
+  'بي اس':'ps','بي اس 5':'ps5','بي اس 4':'ps4','بي اس 3':'ps3',
+  'بي سي':'pc',
+  'اي بي':'ip','آي بي':'ip',
+  'ايه ار':'ar','في ار':'vr',
+  'سي بي يو':'cpu','جي بي يو':'gpu',
+  'رام':'ram','روم':'rom',
+  'ايس اس دي':'ssd','اس اس دي':'ssd','اتش دي دي':'hdd','اتش دي دى':'hdd',
+};
+
+// أحرف عربية فردية → لاتينية (تستخدم فقط مع كود موديل: ر50 → r50)
+const AR_SINGLE_LETTER_TO_EN = {
+  'ا':'a','أ':'a','إ':'a','آ':'a',
+  'ب':'b','ت':'t','ث':'th',
+  'ج':'j','ح':'h','خ':'kh',
+  'د':'d','ذ':'d',
+  'ر':'r','ز':'z',
+  'س':'s','ش':'sh','ص':'s','ض':'d',
+  'ط':'t','ظ':'z',
+  'ع':'a','غ':'g',
+  'ف':'f','ق':'q','ك':'k','ل':'l',
+  'م':'m','ن':'n','ه':'h',
+  'و':'w','ي':'y',
+};
+
+// كلمات أرقام عربية → أرقام
+const AR_NUM_WORDS = {
+  'صفر':'0','واحد':'1','احد':'1','واحدة':'1','اول':'1','اولى':'1',
+  'اثنين':'2','اثنان':'2','اتنين':'2','ثاني':'2','ثانية':'2',
+  'ثلاثة':'3','ثلاث':'3','ثلاثه':'3','ثالث':'3','ثلث':'3',
+  'اربعة':'4','اربع':'4','اربعه':'4','رابع':'4',
+  'خمسة':'5','خمس':'5','خمسه':'5','خامس':'5',
+  'ستة':'6','ست':'6','سته':'6','سادس':'6',
+  'سبعة':'7','سبع':'7','سبعه':'7','سابع':'7',
+  'ثمانية':'8','ثمان':'8','ثمانيه':'8','ثامن':'8',
+  'تسعة':'9','تسع':'9','تسعه':'9','تاسع':'9',
+  'عشرة':'10','عشر':'10','عاشر':'10','عشره':'10',
+  'عشرين':'20','ثلاثين':'30','اربعين':'40','خمسين':'50',
+  'ستين':'60','سبعين':'70','ثمانين':'80','تسعين':'90',
+  'مئة':'100','ميه':'100','مية':'100','مائة':'100',
+  'الف':'1000','ألف':'1000',
+  'مليون':'1000000','مليار':'1000000000',
+};
+
+// Compound terms (multi-token) — نفحص قبل الـ single-token
+const AR_COMPOUND_PHRASES = [
+  ['واي', 'فاي', 'wifi'],
+  ['اتش', 'دي', 'hd'],
+  ['اف', 'بي', 'اس', 'fps'],
+  ['اي', 'بي', 'اس', 'ips'],
+  ['اي', 'بي', 'ip'],
+  ['اتش', 'دي', 'ام', 'اي', 'hdmi'],
+  ['اتش', 'دي', 'ام', 'آي', 'hdmi'],
+  ['اف', 'اتش', 'دي', 'fhd'],
+  ['كيو', 'اتش', 'دي', 'qhd'],
+  ['يو', 'اس', 'بي', 'usb'],
+  ['اس', 'اس', 'دي', 'ssd'],
+  ['ايه', 'ار', 'ar'],
+  ['في', 'ار', 'vr'],
+  ['سي', 'بي', 'يو', 'cpu'],
+  ['جي', 'بي', 'يو', 'gpu'],
+  ['بي', 'اس', '5', 'ps5'],
+  ['بي', 'اس', '4', 'ps4'],
+  ['بي', 'سي', 'pc'],
+  ['اكس', 'بوكس', 'xbox'],
+];
+
+/**
+ * يضيف للاستعلام نسخاً لاتينية للأحرف المكتوبة بالعربية + الأرقام بالكلمات.
+ * مثال: "ابي r50 اي" → "ابي r50 اي r50i i"
+ *       "تجميعة بـ ار تي اكس 4060" → "... rtx 4060"
+ *       "خمسين الف" → "... 50 1000 50000 50الف"
+ * نُضيف، لا نستبدل، حتى لا نفقد المعنى الأصلي.
+ */
+export const expandQueryArabicLatin = (query) => {
+  const raw = String(query || '');
+  if (!raw.trim()) return raw;
+
+  const baseNorm = normalize(raw);
+  const cleaned = baseNorm.replace(/[؟?!.,،؛:;()\[\]"'`~@#$%^&*+=<>/\\|_\-]/g, ' ');
+  const tokens = cleaned.split(/\s+/).filter(Boolean);
+  if (!tokens.length) return raw;
+
+  const extras = new Set();
+  const replaced = tokens.map((t) => {
+    if (AR_LETTER_WORD_TO_EN[t]) return AR_LETTER_WORD_TO_EN[t];
+    if (AR_NUM_WORDS[t]) return AR_NUM_WORDS[t];
+    if (AR_TECH_TERMS[t]) return AR_TECH_TERMS[t];
+
+    // ر50, ت5, ب10 → r50, t5, b10
+    const m1 = t.match(/^([\u0621-\u064A])(\d.*)$/);
+    if (m1 && AR_SINGLE_LETTER_TO_EN[m1[1]]) {
+      return AR_SINGLE_LETTER_TO_EN[m1[1]] + m1[2];
+    }
+    // 50ر → 50r
+    const m2 = t.match(/^(\d+)([\u0621-\u064A])$/);
+    if (m2 && AR_SINGLE_LETTER_TO_EN[m2[2]]) {
+      return m2[1] + AR_SINGLE_LETTER_TO_EN[m2[2]];
+    }
+    return t;
+  });
+
+  // Compound phrase replacements (مثل "اف بي اس" → "fps")
+  for (const phrase of AR_COMPOUND_PHRASES) {
+    const seq = phrase.slice(0, -1);
+    const target = phrase[phrase.length - 1];
+    for (let i = 0; i + seq.length <= replaced.length; i += 1) {
+      let ok = true;
+      for (let j = 0; j < seq.length; j += 1) {
+        if (replaced[i + j] !== seq[j] && tokens[i + j] !== seq[j]) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) extras.add(target);
+    }
+  }
+
+  // دمج tokens متجاورة كلها لاتينية/أرقام لتشكيل أكواد موديل (R50i, FHD…)
+  let i = 0;
+  while (i < replaced.length) {
+    if (/^[a-z0-9]+$/.test(replaced[i])) {
+      let combined = '';
+      let count = 0;
+      let j = i;
+      while (j < replaced.length && /^[a-z0-9]+$/.test(replaced[j])) {
+        combined += replaced[j];
+        count += 1;
+        j += 1;
+      }
+      if (count >= 2) extras.add(combined);
+      i = j;
+    } else {
+      i += 1;
+    }
+  }
+
+  // أضف الـ replaced tokens الفريدة كـ extras (لتعزيز السكور)
+  for (let k = 0; k < replaced.length; k += 1) {
+    if (replaced[k] !== tokens[k]) extras.add(replaced[k]);
+  }
+
+  if (!extras.size) return raw;
+  return `${raw} ${[...extras].join(' ')}`;
+};
+
 // مرادفات عراقية + عربية
 export const SYNONYMS = {
   "تلفون":["هاتف","موبايل","جهاز","جوال","فون","صبيانه","تلفونه","موبايله"],
@@ -66,7 +257,7 @@ const LAPTOP_SCREEN_HINTS = ["لابتوب","لاب","laptop","notebook","نوت
  * (إنجليزي/عربي/مرادف شائع). إن ذكر الزبون ماركة هنا ولم تتطابق مع المنتج
  * تُطبّق عقوبة قوية لتجنّب «جلب ماركة ثانية محل اللي طلبها».
  */
-const BRAND_TOKENS = [
+export const BRAND_TOKENS = [
   { key: "apple",     tokens: ["apple", "ابل", "أبل", "آبل", "ايفون", "iphone", "آيفون", "ipad", "ايباد", "أيباد", "macbook", "airpods", "imac", "watch ultra"] },
   { key: "samsung",   tokens: ["samsung", "سامسونج", "غالاكسي", "galaxy"] },
   { key: "xiaomi",    tokens: ["xiaomi", "شاومي", "redmi", "ريدمي", "poco", "بوكو"] },
@@ -421,11 +612,13 @@ const compareScoredProducts = (a, b) => {
 export const searchProducts = (query, products, maxResults = 5) => {
   if (!query?.trim() || !products?.length) return { results: [], category: null, priceIntent: null };
   const cap = Math.max(1, Math.min(Number(maxResults) || 5, 25));
-  const tokens = tokenize(query);
+  // توسيع الاستعلام: تحويل الأحرف الإنجليزية المكتوبة بالعربية + الأرقام بالكلمات
+  const expandedQuery = expandQueryArabicLatin(query);
+  const tokens = tokenize(expandedQuery);
   const category = detectCategory(tokens);
   const priceIntent = detectPriceIntent(tokens);
 
-  const queryNorm = normalize(String(query || ""));
+  const queryNorm = normalize(String(expandedQuery || ""));
   let scored = products
     .map((p) => ({ product: p, score: scoreProduct(p, tokens, category, priceIntent, queryNorm) }))
     .filter((s) => s.score > 5)

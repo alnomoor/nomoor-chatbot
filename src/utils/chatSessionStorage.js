@@ -12,7 +12,7 @@ export const makeChatStorageKey = (config) => {
   return `nomoor_chat_v${STORAGE_VERSION}_${bot}_${store}`;
 };
 
-/** يعيد ربط بطاقات المنتج بكتالوج حديث حسب id */
+/** يعيد ربط بطاقات المنتج بكتالوج حديث حسب id — إن لم يطابق، نُبقي الـ stub المحفوظ */
 export const rehydrateMessagesFromCatalog = (storedMessages, catalog) => {
   const byId = new Map((catalog || []).map((p) => [String(p.id), p]));
   const out = [];
@@ -20,7 +20,14 @@ export const rehydrateMessagesFromCatalog = (storedMessages, catalog) => {
     if (!m || (m.role !== "user" && m.role !== "bot")) continue;
     const products = Array.isArray(m.products)
       ? m.products
-          .map((p) => (p != null && p.id != null ? byId.get(String(p.id)) || null : null))
+          .map((p) => {
+            if (!p || typeof p !== "object") return null;
+            // 1) المنتج بنفس الـ id موجود في الكتالوج الحالي → النسخة الكاملة
+            if (p.id != null && byId.has(String(p.id))) return byId.get(String(p.id));
+            // 2) فشل بالـ id لكن الـ stub المحفوظ يحتوي معلومات كافية → احتفظ به (للسياق)
+            if (p.titleAr || p.titleEn) return p;
+            return null;
+          })
           .filter(Boolean)
       : [];
     out.push({ role: m.role, text: String(m.text || ""), products });

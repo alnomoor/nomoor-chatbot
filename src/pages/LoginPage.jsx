@@ -10,17 +10,21 @@ export default function LoginPage({ onLogin }) {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     setLoading(true);
     setError('');
-    setTimeout(() => {
-      if (form.email.trim() && form.password.length >= 4) {
-        onLogin({ email: form.email });
-      } else {
-        setError('أدخل بريد صحيح وكلمة مرور (4 حروف على الأقل)');
-      }
+    if (!form.email.trim() || form.password.length < 4) {
+      setError('أدخل بريد صحيح وكلمة مرور (4 حروف على الأقل)');
       setLoading(false);
-    }, 600);
+      return;
+    }
+    try {
+      await onLogin({ email: form.email.trim(), password: form.password });
+    } catch (e) {
+      setError(e?.message || 'تعذر تسجيل الدخول — تحقق من تشغيل السيرفر');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -118,8 +122,8 @@ export default function LoginPage({ onLogin }) {
           </button>
         </div>
 
-        <p style={{ textAlign: 'center', color: 'var(--c-muted)', fontSize: 11, marginTop: 20 }}>
-          💡 للتجربة: أدخل أي بريد + كلمة مرور (4 حروف فأكثر)
+        <p style={{ textAlign: 'center', color: 'var(--c-muted)', fontSize: 11, marginTop: 20, lineHeight: 1.8 }}>
+          🔒 بيانات الدخول تُضبط في ملف <code style={{ color: 'var(--c-accent)' }}>.env</code> على السيرفر
         </p>
       </div>
     </div>

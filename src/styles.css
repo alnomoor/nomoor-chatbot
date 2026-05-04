@@ -1,0 +1,169 @@
+/* ============================================
+   النمور — التنسيق العام (Theme + utilities)
+   ============================================ */
+
+:root {
+  --c-bg:      #0a0a14;
+  --c-surface: #10101e;
+  --c-card:    #15152a;
+  --c-card2:   #1c1c33;
+  --c-border:  #262642;
+  --c-hover:   #1f1f38;
+
+  --c-text:    #f5f5fa;
+  --c-dim:     #a8a8c4;
+  --c-muted:   #6c6c8a;
+
+  --c-accent:  #f59e0b;
+  --c-glow:    rgba(245, 158, 11, 0.12);
+
+  --f-sans: 'Cairo', system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif;
+  --f-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Menlo, Consolas, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--c-bg);
+  color: var(--c-text);
+  font-family: var(--f-sans);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  direction: rtl;
+}
+
+button {
+  font-family: inherit;
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: not-allowed;
+}
+
+a {
+  color: var(--c-accent);
+}
+
+/* ===== Scrollbar ===== */
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+*::-webkit-scrollbar-track {
+  background: var(--c-bg);
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--c-border);
+  border-radius: 6px;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--c-card2);
+}
+
+/* ===== Inputs ===== */
+.nm-input {
+  width: 100%;
+  background: var(--c-card2);
+  color: var(--c-text);
+  border: 1px solid var(--c-border);
+  border-radius: 12px;
+  padding: 11px 14px;
+  font-size: 14px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+.nm-input::placeholder {
+  color: var(--c-muted);
+}
+.nm-input:focus {
+  border-color: var(--c-accent);
+  background: var(--c-card);
+  box-shadow: 0 0 0 3px var(--c-glow);
+}
+
+textarea.nm-input {
+  line-height: 1.7;
+}
+
+select.nm-input {
+  cursor: pointer;
+}
+
+.nm-label {
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--c-dim);
+  margin-bottom: 6px;
+}
+
+/* ===== Buttons ===== */
+.nm-btn-primary {
+  background: linear-gradient(135deg, #f59e0b, #ea580c);
+  color: #0a0a14;
+  border: none;
+  border-radius: 12px;
+  padding: 10px 18px;
+  font-size: 14px;
+  font-weight: 800;
+  letter-spacing: 0;
+  transition: transform 0.15s ease, box-shadow 0.18s ease, filter 0.15s ease;
+  box-shadow: 0 4px 18px rgba(245, 158, 11, 0.18);
+}
+.nm-btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.04);
+  box-shadow: 0 8px 26px rgba(245, 158, 11, 0.28);
+}
+.nm-btn-primary:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+/* ===== Animations ===== */
+@keyframes nm-fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.nm-fade {
+  animation: nm-fade-in 0.28s ease both;
+}
+
+@keyframes nm-slide-up {
+  from { opacity: 0; transform: translateY(18px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.nm-slideUp {
+  animation: nm-slide-up 0.45s cubic-bezier(.4, 0, .2, 1) both;
+}
+
+@keyframes nm-pulse {
+  0%, 100% { opacity: 1; }
+  50%      { opacity: 0.55; }
+}
+.nm-pulse {
+  animation: nm-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes nm-dot {
+  0%, 80%, 100% { transform: scale(0.6); opacity: 0.5; }
+  40%           { transform: scale(1);   opacity: 1;   }
+}
+
+/* Selection */
+::selection {
+  background: var(--c-accent);
+  color: #0a0a14;
+}

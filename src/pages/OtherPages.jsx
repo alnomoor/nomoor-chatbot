@@ -12,6 +12,7 @@ import {
   clearAllAdminAlerts,
   buildAdminWhatsAppUrl,
 } from '../utils/aiAnalytics';
+import { reindexAdminProducts, fetchAdminState } from '../utils/serverApi';
 import {
   loadCustomPrompts,
   addCustomPrompt,
@@ -120,15 +121,47 @@ export function ProductsPage({ products }) {
 export function ApiPage({ config, setConfig, products, setProducts }) {
   const [fetching, setFetching] = useState(false);
   const [result, setResult] = useState('');
+  const [progress, setProgress] = useState(null);
+  const [includeZeroPrice, setIncludeZeroPrice] = useState(false);
+  const [reindexing, setReindexing] = useState(false);
+  const [reindexResult, setReindexResult] = useState('');
+
+  const reindex = async () => {
+    setReindexing(true);
+    setReindexResult('⏳ جاري إعادة الفهرسة...');
+    try {
+      const r = await reindexAdminProducts();
+      setReindexResult(`✅ تم! ${r.after} منتج، ${r.withBrand} منهم لهم ماركة، متوسط ${r.avgKeywords} كلمة مفتاحية لكل منتج.`);
+      try {
+        const fresh = await fetchAdminState();
+        if (Array.isArray(fresh?.products)) setProducts(fresh.products);
+      } catch {
+        /* */
+      }
+    } catch (e) {
+      setReindexResult(`❌ خطأ: ${e.message}`);
+    }
+    setReindexing(false);
+  };
 
   const fetchProducts = async () => {
     if (!config.productsUrl?.trim()) { setResult('❌ أدخل رابط API'); return; }
-    setFetching(true); setResult('⏳ جاري الجلب...');
+    setFetching(true);
+    setResult('⏳ جاري الجلب...');
+    setProgress({ page: 0, fetched: 0, total: 0 });
     try {
       const { fetchProductsFromAPI } = await import('../utils/apiHelper');
-      const items = await fetchProductsFromAPI(config.productsUrl);
+      const items = await fetchProductsFromAPI(config.productsUrl, {
+        includeZeroPrice,
+        onProgress: (info) => setProgress(info),
+      });
       setProducts(items);
-      setResult(`✅ تم جلب ${items.length} منتج بنجاح!`);
+      const last = progress || {};
+      const removed = last.removedZeroPrice ?? 0;
+      const fetched = last.fetched ?? items.length;
+      const removedNote = !includeZeroPrice && removed > 0 ? ` (تم استبعاد ${removed} منتج بسعر 0)` : '';
+      const totalNote = fetched > items.length ? ` من أصل ${fetched}` : '';
+      setResult(`✅ تم جلب ${items.length} منتج${totalNote}${removedNote}`);
     } catch (e) {
       setResult(`❌ خطأ: ${e.message}`);
     }
@@ -160,6 +193,31 @@ export function ApiPage({ config, setConfig, products, setProducts }) {
               {fetching ? '⏳ جاري...' : '📥 جلب'}
             </button>
           </div>
+          <label style={{
+            display: 'flex', alignItems: 'center', gap: 8,
+            fontSize: 12, color: 'var(--c-dim)', marginBottom: 12,
+            cursor: 'pointer',
+          }}>
+            <input
+              type="checkbox"
+              checked={includeZeroPrice}
+              onChange={(e) => setIncludeZeroPrice(e.target.checked)}
+            />
+            <span>تضمين المنتجات بسعر 0 (افتراضياً تُستبعد)</span>
+          </label>
+          {fetching && progress && (
+            <div className="nm-fade" style={{
+              padding: '10px 14px', borderRadius: 10, marginBottom: 10,
+              background: 'var(--c-glow)', border: '1px solid var(--c-accent)33',
+              fontSize: 12, color: 'var(--c-dim)', lineHeight: 1.8,
+            }}>
+              <div className="nm-pulse">
+                ⏳ صفحة {progress.page || '—'}{progress.totalPages ? ` / ${progress.totalPages}` : ''} —
+                {' '}جُلب <b style={{ color: 'var(--c-accent)' }}>{progress.fetched || 0}</b>
+                {progress.total ? ` من أصل ${progress.total}` : ''} منتج
+              </div>
+            </div>
+          )}
           {result && (
             <div className="nm-fade" style={{
               padding: '10px 14px', borderRadius: 10, fontSize: 13,
@@ -168,6 +226,35 @@ export function ApiPage({ config, setConfig, products, setProducts }) {
               border: '1px solid ' + (result.startsWith('✅') ? '#22c55e33' : result.startsWith('❌') ? '#ef444433' : 'var(--c-border)'),
             }}>
               {result}
+            </div>
+          )}
+        </div>
+
+        <div style={{ background: 'var(--c-card)', border: '1px solid var(--c-border)', borderRadius: 16, padding: 24, marginBottom: 20 }}>
+          <div style={{ fontSize: 14, fontWeight: 800, marginBottom: 6 }}>🔧 إعادة فهرسة المنتجات الحالية</div>
+          <p style={{ fontSize: 12, color: 'var(--c-dim)', marginBottom: 14, lineHeight: 1.85 }}>
+            يحسّن دقة المحادثة بدون إعادة جلب من الـ API: يكتشف الماركة من العنوان، يضيف
+            كلمات مفتاحية قوية (Anker / انكر / ساوندكور / R50i…) ويستخرج أكواد الموديل.
+            استخدمها بعد كل استيراد لنتائج بحث أدق.
+          </p>
+          <button
+            type="button"
+            onClick={reindex}
+            disabled={reindexing}
+            className="nm-btn-primary"
+            style={{ padding: '10px 20px', opacity: reindexing ? 0.6 : 1 }}
+          >
+            {reindexing ? '⏳ جاري الفهرسة...' : '🧠 إعادة فهرسة الآن'}
+          </button>
+          {reindexResult && (
+            <div className="nm-fade" style={{
+              marginTop: 12,
+              padding: '10px 14px', borderRadius: 10, fontSize: 13,
+              background: reindexResult.startsWith('✅') ? '#22c55e12' : reindexResult.startsWith('❌') ? '#ef444412' : 'var(--c-bg)',
+              color: reindexResult.startsWith('✅') ? '#22c55e' : reindexResult.startsWith('❌') ? '#ef4444' : 'var(--c-dim)',
+              border: '1px solid ' + (reindexResult.startsWith('✅') ? '#22c55e33' : reindexResult.startsWith('❌') ? '#ef444433' : 'var(--c-border)'),
+            }}>
+              {reindexResult}
             </div>
           )}
         </div>
